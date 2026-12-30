@@ -32,6 +32,10 @@ for s in gateway identity search booking payment worker seed; do
   docker --config "$docker_cfg" push --quiet "$registry/$s:$tag"
 done
 
+# Rollouts wait until the ALB reports each new pod healthy before stopping an old one.
+kubectl --context "$cluster" create namespace skyfare --dry-run=client -o yaml | kubectl --context "$cluster" apply -f -
+kubectl --context "$cluster" label namespace skyfare elbv2.k8s.aws/pod-readiness-gate-inject=enabled --overwrite
+
 helm --kube-context "$cluster" upgrade --install skyfare deploy/helm/skyfare -n skyfare --create-namespace \
   -f deploy/helm/skyfare/values-eks.yaml --set image.registry="$registry" --set-string image.tag="$tag" \
   --set seed.scale="${SEED_SCALE:-small}" --wait --timeout 25m

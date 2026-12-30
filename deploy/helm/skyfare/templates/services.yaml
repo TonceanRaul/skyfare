@@ -31,7 +31,7 @@ spec:
         runAsUser: 65532
         runAsGroup: 65532
         seccompProfile: { type: RuntimeDefault }
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: 60
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
@@ -70,6 +70,10 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
+          # Keep serving while load balancers and kube-proxy learn that this pod is going away. Without
+          # this they still send it requests for a few seconds after it has stopped listening.
+          lifecycle:
+            preStop: { sleep: { seconds: {{ $.Values.drainSeconds }} } }
           startupProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 2

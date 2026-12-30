@@ -9,6 +9,8 @@ secrets:
   # with random values on first install (and keeps them on upgrades).
   existingSecret: ""
 
+drainSeconds: 5           # how long a stopping pod keeps serving (see values-eks.yaml for the ALB)
+
 shards: 2                 # physical booking databases (booking-0 .. booking-N-1)
 shardMap: ""              # empty = contiguous ranges; see crates/common/src/shard.rs
 

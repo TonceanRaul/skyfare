@@ -22,6 +22,21 @@ Spot nodes would cut the total to about $0.25. They are the module default, but 
 
 Stay on a Kubernetes version in standard support: extended support raises the control plane to $0.60 per hour.
 
+## Measured on AWS
+
+Tested on 2026-12-30 over the public internet with 200,000 users and 4.68M bookings.
+
+| Test | Result |
+|---|---|
+| 300 buyers, 24 seats left | 24 won, 276 "sold out", 0 errors |
+| 200 concurrent users, 3 minutes | 173 requests/s; p95: search 57 ms, hold 58 ms, booking 171 ms, including about 45 ms of network |
+| Restarting the gateway under traffic | 14 of 5,143 requests failed at first; 0 of 5,804 after adding connection draining |
+| 900 requests, each with a different fake IP | 600 allowed, 300 rate limited |
+| Calling payment from an unrelated pod | Blocked by the network policy |
+
+The load test itself had 6 failures in 34,743 requests. It started right after a gateway restart and ran before the
+draining fix. The pods never scaled out, because CPU stayed below the 70% target.
+
 ## From your machine
 
 You need `aws` (signed in), `terraform`, `kubectl`, `helm` and `docker`.
