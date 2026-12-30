@@ -75,6 +75,8 @@
 const $ = (s) => document.querySelector(s);
 const money = (c) => (c / 100).toLocaleString(undefined, { style: "currency", currency: "EUR" });
 const when = (t) => new Date(t).toISOString().slice(0, 16).replace("T", " ");
+// Not crypto.randomUUID(): browsers only provide that on HTTPS and localhost, and the AWS load balancer is HTTP.
+const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 let token = sessionStorage.getItem("token");
 let lastSearch = null;
 
@@ -158,7 +160,7 @@ async function book(f) {
   try {
     const hold = await api("/v1/holds", { method: "POST", body: JSON.stringify({ flight_id: f.flight_id, cabin: lastSearch.cabin, seats }) });
     const r = await api("/v1/bookings", {
-      method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
+      method: "POST", headers: { "idempotency-key": newKey() },
       body: JSON.stringify({ hold_id: hold.body.hold_id, passengers: names, card_token: "tok_visa" }),
     });
     const b = r.body;
