@@ -7,8 +7,8 @@ caches. Raw output: [db-lab-results.txt](db-lab-results.txt); reproduce it with 
 
 | Technique | With | Without |
 |---|---|---|
-| Composite B-tree for flight search | 0.046 ms | 1.70 ms, scanning one month's partition |
-| Keyset pagination at row 100,000 | 0.047 ms | 12.99 ms with `OFFSET` |
+| Composite B-tree for flight search | 0.036 ms | 1.59 ms, scanning one month's partition |
+| Keyset pagination at row 100,000 | 0.035 ms | 6.23 ms with `OFFSET` |
 | BRIN index on `created_at` | 32 kB | 19 MB as a B-tree |
 
 The BRIN size is real, but it only speeds up queries when rows are stored in time order. The seed writes them in flight
