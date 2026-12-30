@@ -22,10 +22,14 @@ registry=$($TF output -raw ecr_registry)
 aws eks update-kubeconfig --region "$AWS_REGION" --name "$cluster" --alias "$cluster"
 
 tag="$(git rev-parse --short=12 HEAD)"
-aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${registry%%/*}"
+# A throwaway Docker config: Windows' credential store rejects ECR tokens as too long, and this way the
+# token never stays on disk either.
+docker_cfg=$(mktemp -d); trap 'rm -rf "$docker_cfg"' EXIT
+auth=$(printf 'AWS:%s' "$(aws ecr get-login-password --region "$AWS_REGION")" | base64 | tr -d '\r\n')
+(umask 077; printf '{"auths":{"%s":{"auth":"%s"}}}' "${registry%%/*}" "$auth" >"$docker_cfg/config.json")
 for s in gateway identity search booking payment worker seed; do
   docker tag "skyfare/$s:dev" "$registry/$s:$tag"
-  docker push --quiet "$registry/$s:$tag"
+  docker --config "$docker_cfg" push --quiet "$registry/$s:$tag"
 done
 
 helm --kube-context "$cluster" upgrade --install skyfare deploy/helm/skyfare -n skyfare --create-namespace \
