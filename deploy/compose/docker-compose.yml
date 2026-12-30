@@ -1,0 +1,199 @@
+# Local SkyFare stack.  From the repo root:
+#   docker compose -f deploy/compose/docker-compose.yml up -d --build
+#   docker compose -f deploy/compose/docker-compose.yml run --rm seed --scale small
+#   open http://localhost:8080
+# Secrets below are DEV-ONLY defaults; override them in deploy/compose/.env.
+name: skyfare
+
+x-pg: &pg
+  image: postgres:18
+  environment: &pg-env
+    POSTGRES_USER: skyfare
+    POSTGRES_PASSWORD: ${PG_PASSWORD:-skyfare-dev}
+    POSTGRES_DB: skyfare
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U skyfare -d skyfare"]
+    interval: 3s
+    timeout: 3s
+    retries: 30
+  restart: unless-stopped
+
+x-pg-tuning: &pg-tuning
+  - postgres
+  - -c
+  - shared_buffers=512MB
+  - -c
+  - effective_cache_size=1GB
+  - -c
+  - work_mem=16MB
+  - -c
+  - maintenance_work_mem=256MB
+  - -c
+  - max_connections=200
+  - -c
+  - random_page_cost=1.1
+  - -c
+  - wal_level=replica
+  - -c
+  - max_wal_senders=10
+  - -c
+  - track_io_timing=on
+  - -c
+  - shared_preload_libraries=pg_stat_statements
+
+x-svc: &svc
+  restart: unless-stopped
+  environment: &svc-env
+    JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-change-me-0123456789}
+    INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-only-internal-token}
+    REDIS_URL: redis://valkey:6379
+    NATS_URL: nats://nats:4222
+    PAYMENT_URL: http://payment:8084
+    BOOKING_SHARD_URLS: postgres://skyfare:${PG_PASSWORD:-skyfare-dev}@booking-shard-0/skyfare,postgres://skyfare:${PG_PASSWORD:-skyfare-dev}@booking-shard-1/skyfare
+    CATALOG_URL: postgres://skyfare:${PG_PASSWORD:-skyfare-dev}@catalog-primary/skyfare
+    CATALOG_READ_URL: postgres://skyfare:${PG_PASSWORD:-skyfare-dev}@catalog-replica/skyfare
+    RUST_LOG: info,sqlx=warn
+
+services:
+  # ---------------------------------------------------------------- data stores
+  catalog-primary:
+    <<: *pg
+    command: *pg-tuning
+    environment:
+      <<: *pg-env
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-replica-dev}
+    volumes:
+      - catalog-primary:/var/lib/postgresql
+      - ./postgres/primary-init.sh:/docker-entrypoint-initdb.d/10-replication.sh:ro
+    ports: ["5433:5432"]
+
+  catalog-replica:
+    <<: *pg
+    entrypoint: ["/bin/bash", "/replica-entrypoint.sh"]
+    command: ["-c", "shared_buffers=512MB", "-c", "max_connections=200", "-c", "random_page_cost=1.1"]
+    environment:
+      <<: *pg-env
+      PRIMARY_HOST: catalog-primary
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-replica-dev}
+    volumes:
+      - catalog-replica:/var/lib/postgresql
+      - ./postgres/replica-entrypoint.sh:/replica-entrypoint.sh:ro
+    depends_on:
+      catalog-primary: { condition: service_healthy }
+    ports: ["5434:5432"]
+
+  booking-shard-0:
+    <<: *pg
+    command: *pg-tuning
+    volumes: [booking-shard-0:/var/lib/postgresql]
+    ports: ["5435:5432"]
+
+  booking-shard-1:
+    <<: *pg
+    command: *pg-tuning
+    volumes: [booking-shard-1:/var/lib/postgresql]
+    ports: ["5436:5432"]
+
+  core-db:
+    <<: *pg
+    command: *pg-tuning
+    volumes:
+      - core-db:/var/lib/postgresql
+      - ./postgres/core-init.sql:/docker-entrypoint-initdb.d/10-databases.sql:ro
+    ports: ["5437:5432"]
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    # cache + rate limiter: no persistence, evict least-recently-used keys when full
+    command: ["valkey-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    healthcheck: { test: ["CMD", "valkey-cli", "ping"], interval: 3s, retries: 20 }
+    restart: unless-stopped
+
+  nats:
+    image: nats:2.11-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    volumes: [nats:/data]
+    ports: ["8222:8222"]   # monitoring: http://localhost:8222/jsz
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- services
+  identity:
+    <<: *svc
+    build: { context: ../.., dockerfile: deploy/docker/Dockerfile, target: identity }
+    image: skyfare/identity:dev
+    environment:
+      <<: *svc-env
+      DATABASE_URL: postgres://skyfare:${PG_PASSWORD:-skyfare-dev}@core-db/identity
+    depends_on: { core-db: { condition: service_healthy } }
+
+  search:
+    <<: *svc
+    build: { context: ../.., dockerfile: deploy/docker/Dockerfile, target: search }
+    image: skyfare/search:dev
+    depends_on:
+      catalog-replica: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+    deploy: { replicas: 2 }
+
+  booking:
+    <<: *svc
+    build: { context: ../.., dockerfile: deploy/docker/Dockerfile, target: booking }
+    image: skyfare/booking:dev
+    depends_on:
+      booking-shard-0: { condition: service_healthy }
+      booking-shard-1: { condition: service_healthy }
+      nats: { condition: service_started }
+    deploy: { replicas: 2 }
+
+  payment:
+    <<: *svc
+    build: { context: ../.., dockerfile: deploy/docker/Dockerfile, target: payment }
+    image: skyfare/payment:dev
+    environment:
+      <<: *svc-env
+      DATABASE_URL: postgres://skyfare:${PG_PASSWORD:-skyfare-dev}@core-db/payments
+      DECLINE_RATE: "0.02"
+    depends_on: { core-db: { condition: service_healthy } }
+
+  worker:
+    <<: *svc
+    build: { context: ../.., dockerfile: deploy/docker/Dockerfile, target: worker }
+    image: skyfare/worker:dev
+    depends_on:
+      catalog-primary: { condition: service_healthy }
+      booking: { condition: service_started }
+
+  gateway:
+    <<: *svc
+    build: { context: ../.., dockerfile: deploy/docker/Dockerfile, target: gateway }
+    image: skyfare/gateway:dev
+    environment:
+      <<: *svc-env
+      IDENTITY_URL: http://identity:8081
+      SEARCH_URL: http://search:8082
+      BOOKING_URL: http://booking:8083
+      RATE_LIMIT_PER_MIN: ${RATE_LIMIT_PER_MIN:-600}
+    ports: ["8080:8080"]
+    depends_on: [identity, search, booking]
+
+  # ---------------------------------------------------------------- one-off tools
+  seed:
+    build: { context: ../.., dockerfile: deploy/docker/Dockerfile, target: seed }
+    image: skyfare/seed:dev
+    profiles: ["tools"]
+    environment:
+      <<: *svc-env
+      IDENTITY_DB_URL: postgres://skyfare:${PG_PASSWORD:-skyfare-dev}@core-db/identity
+    depends_on:
+      catalog-primary: { condition: service_healthy }
+      booking-shard-0: { condition: service_healthy }
+      booking-shard-1: { condition: service_healthy }
+      core-db: { condition: service_healthy }
+
+volumes:
+  catalog-primary:
+  catalog-replica:
+  booking-shard-0:
+  booking-shard-1:
+  core-db:
+  nats:

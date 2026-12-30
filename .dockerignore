@@ -1,0 +1,15 @@
+target/
+.git/
+**/.terraform/
+**/*.tfstate*
+deploy/compose/data/
+loadtest/results/
+*.md
+!README.md
+.env
+.github/
+deploy/jenkins/
+infra/
+docs/
+loadtest/
+scripts/

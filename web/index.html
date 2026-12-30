@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SkyFare: flight booking demo</title>
+<style>
+  :root { --ink:#1b2430; --muted:#5b6b7f; --line:#dde3ea; --brand:#1f6feb; --ok:#1a7f37; --bad:#cf222e; --bg:#f6f8fa; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  header { background:#fff; border-bottom:1px solid var(--line); padding:12px 24px; display:flex; align-items:center; gap:16px; }
+  header h1 { font-size:18px; margin:0; } header .sp { flex:1; } header small { color:var(--muted); }
+  main { max-width:960px; margin:24px auto; padding:0 16px; display:grid; gap:16px; }
+  section { background:#fff; border:1px solid var(--line); border-radius:8px; padding:16px 20px; }
+  h2 { font-size:16px; margin:0 0 12px; }
+  form.row { display:flex; flex-wrap:wrap; gap:10px; align-items:end; }
+  label { display:grid; gap:4px; font-size:13px; color:var(--muted); }
+  input, select, button { font:inherit; padding:7px 10px; border:1px solid var(--line); border-radius:6px; background:#fff; color:var(--ink); }
+  input.code { width:90px; text-transform:uppercase; }
+  button { background:var(--brand); color:#fff; border-color:var(--brand); cursor:pointer; }
+  button.ghost { background:#fff; color:var(--brand); }
+  button:disabled { opacity:.5; cursor:default; }
+  table { width:100%; border-collapse:collapse; } td, th { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); }
+  th { font-size:12px; color:var(--muted); font-weight:600; } td.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .msg { padding:8px 12px; border-radius:6px; margin-top:10px; display:none; } .msg.ok { display:block; background:#dafbe1; color:var(--ok); }
+  .msg.err { display:block; background:#ffebe9; color:var(--bad); } .muted { color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>SkyFare</h1><small>Rust microservices demo</small><span class="sp"></span>
+  <span id="who" class="muted">not signed in</span>
+  <button id="logout" class="ghost" hidden>Sign out</button>
+</header>
+<main>
+  <section id="auth">
+    <h2>Sign in</h2>
+    <form class="row" id="loginForm">
+      <label>Email <input name="email" type="email" required value="user1@example.com"></label>
+      <label>Password <input name="password" type="password" required value="password123"></label>
+      <label>Name (sign-up only) <input name="full_name" placeholder="Alex Doe"></label>
+      <button name="action" value="login">Sign in</button>
+      <button name="action" value="signup" class="ghost">Create account</button>
+    </form>
+    <p class="muted">Seeded accounts: user1@example.com ... userN@example.com, password <code>password123</code>.</p>
+    <div class="msg" id="authMsg"></div>
+  </section>
+
+  <section>
+    <h2>Search flights</h2>
+    <form class="row" id="searchForm">
+      <label>From <input class="code" name="from" list="airports" required value="LHR"></label>
+      <label>To <input class="code" name="to" list="airports" required value="CDG"></label>
+      <label>Date <input name="date" type="date" required></label>
+      <label>Cabin <select name="cabin"><option>economy</option><option>business</option></select></label>
+      <label>Passengers <input name="passengers" type="number" min="1" max="9" value="1" style="width:70px"></label>
+      <button>Search</button>
+    </form>
+    <datalist id="airports"></datalist>
+    <div class="msg" id="searchMsg"></div>
+    <table id="results" hidden><thead><tr><th>Flight</th><th>Departs (UTC)</th><th>Arrives</th><th>Aircraft</th>
+      <th class="num">Price</th><th class="num">Seats left</th><th></th></tr></thead><tbody></tbody></table>
+    <button id="more" class="ghost" hidden>More flights</button>
+  </section>
+
+  <section>
+    <h2>My bookings</h2>
+    <button id="refresh" class="ghost">Refresh</button>
+    <div class="msg" id="bookMsg"></div>
+    <table id="mine"><thead><tr><th>Booking</th><th>Flight</th><th>Cabin</th><th class="num">Seats</th><th class="num">Total</th>
+      <th>Status</th><th>Booked</th><th></th></tr></thead><tbody></tbody></table>
+  </section>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const money = (c) => (c / 100).toLocaleString(undefined, { style: "currency", currency: "EUR" });
+const when = (t) => new Date(t).toISOString().slice(0, 16).replace("T", " ");
+let token = sessionStorage.getItem("token");
+let lastSearch = null;
+
+function show(el, text, ok) { const m = $(el); m.textContent = text; m.className = "msg " + (ok ? "ok" : "err"); }
+async function api(path, opts = {}) {
+  const headers = { "content-type": "application/json", ...(opts.headers || {}) };
+  if (token) headers.authorization = "Bearer " + token;
+  const res = await fetch("/api" + path, { ...opts, headers });
+  const body = res.status === 204 ? null : await res.json().catch(() => null);
+  if (!res.ok && res.status !== 402) throw new Error(body?.message || body?.error || res.statusText);
+  return { status: res.status, body };
+}
+function setUser(t, email) {
+  token = t;
+  if (t) { sessionStorage.setItem("token", t); $("#who").textContent = email; $("#logout").hidden = false; loadMine(); }
+  else { sessionStorage.removeItem("token"); $("#who").textContent = "not signed in"; $("#logout").hidden = true; $("#mine tbody").innerHTML = ""; }
+}
+
+$("#loginForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target), action = e.submitter.value;
+  const body = { email: f.get("email"), password: f.get("password") };
+  if (action === "signup") body.full_name = f.get("full_name") || "New Traveller";
+  try {
+    const r = await api(action === "signup" ? "/v1/auth/signup" : "/v1/auth/login", { method: "POST", body: JSON.stringify(body) });
+    setUser(r.body.access_token, body.email); show("#authMsg", action === "signup" ? "Account created." : "Signed in.", true);
+  } catch (err) { show("#authMsg", err.message, false); }
+});
+$("#logout").onclick = () => setUser(null);
+
+let acTimer;
+document.querySelectorAll("input.code").forEach((inp) => inp.addEventListener("input", () => {
+  clearTimeout(acTimer);
+  const q = inp.value.trim();
+  if (q.length < 2) return;
+  acTimer = setTimeout(async () => {
+    try {
+      const r = await api("/v1/airports?q=" + encodeURIComponent(q));
+      $("#airports").innerHTML = r.body.map((a) => `<option value="${a.iata}">${a.city}: ${a.name}</option>`).join("");
+    } catch {}
+  }, 200);
+}));
+
+async function runSearch(cursor) {
+  const p = new URLSearchParams({ ...lastSearch, limit: 10 });
+  if (cursor) p.set("cursor", cursor);
+  const r = await api("/v1/flights/search?" + p);
+  const tb = $("#results tbody");
+  if (!cursor) tb.innerHTML = "";
+  for (const f of r.body.flights) {
+    const biz = lastSearch.cabin === "business";
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${f.flight_no}<br><span class="muted">${f.origin} &rarr; ${f.destination}</span></td>
+      <td>${when(f.departs_at)}</td><td>${when(f.arrives_at)}</td><td>${f.aircraft}</td>
+      <td class="num">${money(biz ? f.business_price_cents : f.economy_price_cents)}</td>
+      <td class="num">${biz ? f.business_available : f.economy_available}</td><td><button>Book</button></td>`;
+    tr.querySelector("button").onclick = () => book(f);
+    tb.appendChild(tr);
+  }
+  $("#results").hidden = tb.children.length === 0;
+  $("#more").hidden = !r.body.next_cursor;
+  $("#more").onclick = () => runSearch(r.body.next_cursor);
+  if (!tb.children.length) show("#searchMsg", "No flights with enough seats on that day.", false);
+}
+$("#searchForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  lastSearch = Object.fromEntries(new FormData(e.target));
+  $("#searchMsg").className = "msg";
+  try { await runSearch(null); } catch (err) { show("#searchMsg", err.message, false); }
+});
+
+async function book(f) {
+  if (!token) return show("#searchMsg", "Sign in first.", false);
+  const seats = Number(lastSearch.passengers);
+  const names = [];
+  for (let i = 1; i <= seats; i++) {
+    const n = prompt(`Passenger ${i} full name`, i === 1 ? "Alex Doe" : "");
+    if (!n) return;
+    names.push({ full_name: n });
+  }
+  try {
+    const hold = await api("/v1/holds", { method: "POST", body: JSON.stringify({ flight_id: f.flight_id, cabin: lastSearch.cabin, seats }) });
+    const r = await api("/v1/bookings", {
+      method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
+      body: JSON.stringify({ hold_id: hold.body.hold_id, passengers: names, card_token: "tok_visa" }),
+    });
+    const b = r.body;
+    show("#searchMsg", b.status === "confirmed" ? `Booked! Booking ${b.booking_id}, ${money(b.total_cents)}.`
+      : `Booking ${b.booking_id}: ${b.status.replace("_", " ")}.`, b.status === "confirmed");
+    setTimeout(loadMine, 800); // the "my bookings" index is updated asynchronously by the worker
+  } catch (err) { show("#searchMsg", err.message, false); }
+}
+
+async function loadMine() {
+  if (!token) return;
+  try {
+    const r = await api("/v1/me/bookings?limit=20");
+    $("#mine tbody").innerHTML = "";
+    for (const b of r.body.bookings) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td>${b.booking_id}</td><td>${b.flight_id}</td><td>${b.cabin}</td><td class="num">${b.seats}</td>
+        <td class="num">${money(b.total_cents)}</td><td>${b.status}</td><td>${when(b.created_at)}</td>
+        <td>${b.status === "confirmed" ? '<button class="ghost">Cancel</button>' : ""}</td>`;
+      const btn = tr.querySelector("button");
+      if (btn) btn.onclick = async () => {
+        try { await api("/v1/bookings/" + b.booking_id, { method: "DELETE" }); show("#bookMsg", "Cancelled; refund issued.", true); setTimeout(loadMine, 800); }
+        catch (err) { show("#bookMsg", err.message, false); }
+      };
+      $("#mine tbody").appendChild(tr);
+    }
+  } catch (err) { show("#bookMsg", err.message, false); }
+}
+$("#refresh").onclick = loadMine;
+$("#searchForm").date.value = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
+if (token) setUser(token, "signed in");
+</script>
+</body>
+</html>

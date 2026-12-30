@@ -1,0 +1,126 @@
+{{- range $name, $svc := .Values.services }}
+{{- $full := printf "%s-%s" $.Release.Name $name }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}
+  labels: {{- include "skyfare.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+spec:
+  {{- if not $svc.autoscaling.enabled }}
+  replicas: {{ $svc.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 3
+  strategy:
+    rollingUpdate: { maxSurge: 25%, maxUnavailable: 0 }   # zero-downtime rollouts
+  selector:
+    matchLabels: { app.kubernetes.io/name: {{ $name }}, app.kubernetes.io/part-of: skyfare }
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+        app.kubernetes.io/part-of: skyfare
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "{{ $svc.port }}"
+        prometheus.io/path: /metrics
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { app.kubernetes.io/name: {{ $name }} } }
+      containers:
+        - name: {{ $name }}
+          image: {{ include "skyfare.image" (dict "root" $ "name" $name) }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          ports: [{ name: http, containerPort: {{ $svc.port }} }]
+          env:
+            - name: PORT
+              value: "{{ $svc.port }}"
+            {{- include "skyfare.commonEnv" $ | nindent 12 }}
+            {{- if has $name (list "search" "booking" "worker") }}
+            {{- include "skyfare.dbEnv" $ | nindent 12 }}
+            {{- end }}
+            {{- if eq $name "identity" }}
+            - name: CORE_PW
+              valueFrom: { secretKeyRef: { name: {{ $.Release.Name }}-core-app, key: password } }
+            - name: DATABASE_URL
+              value: postgres://app:$(CORE_PW)@{{ $.Release.Name }}-core-rw:5432/identity
+            {{- end }}
+            {{- if eq $name "payment" }}
+            - name: CORE_PW
+              valueFrom: { secretKeyRef: { name: {{ $.Release.Name }}-core-app, key: password } }
+            - name: DATABASE_URL
+              value: postgres://app:$(CORE_PW)@{{ $.Release.Name }}-core-rw:5432/payments
+            {{- end }}
+            {{- range $k, $v := $svc.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          resources: {{- toYaml $svc.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 2
+            failureThreshold: 90      # migrations + waiting for databases on first install
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            failureThreshold: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}
+  labels: {{- include "skyfare.labels" $ | nindent 4 }}
+spec:
+  type: {{ $svc.serviceType | default "ClusterIP" }}
+  selector: { app.kubernetes.io/name: {{ $name }}, app.kubernetes.io/part-of: skyfare }
+  ports:
+    - name: http
+      port: {{ $svc.port }}
+      targetPort: http
+      {{- if $svc.nodePort }}
+      nodePort: {{ $svc.nodePort }}
+      {{- end }}
+{{- if $svc.autoscaling.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $full }}
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: {{ $full }} }
+  minReplicas: {{ $svc.autoscaling.min }}
+  maxReplicas: {{ $svc.autoscaling.max }}
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: {{ $svc.autoscaling.cpu }} } }
+  behavior:
+    scaleDown: { stabilizationWindowSeconds: 120 }   # don't flap after a traffic spike
+{{- end }}
+{{- if or (gt (int $svc.replicas) 1) $svc.autoscaling.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $full }}
+spec:
+  minAvailable: 1          # node drains / spot interruptions never take the last replica
+  selector: { matchLabels: { app.kubernetes.io/name: {{ $name }}, app.kubernetes.io/part-of: skyfare } }
+{{- end }}
+{{- end }}

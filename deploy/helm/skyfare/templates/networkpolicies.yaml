@@ -1,0 +1,28 @@
+{{- if .Values.networkPolicies }}
+# Payment is internal: only booking (charges) and worker (refunds) may call it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-payment-ingress
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: payment } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [booking, worker] }] }
+      ports: [{ port: 8084 }]
+---
+# Databases accept connections only from SkyFare pods, each other (replication), and the CNPG operator.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-postgres-ingress
+spec:
+  podSelector: { matchExpressions: [{ key: cnpg.io/cluster, operator: Exists }] }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app.kubernetes.io/part-of: skyfare } }
+        - podSelector: { matchExpressions: [{ key: cnpg.io/cluster, operator: Exists }] }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: cnpg-system } }
+{{- end }}

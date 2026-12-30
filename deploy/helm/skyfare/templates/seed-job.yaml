@@ -1,0 +1,30 @@
+{{- if .Values.seed.enabled }}
+# Generates the demo data after install. Safe to re-run: it exits immediately when the data exists.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-seed
+  annotations:
+    helm.sh/hook: post-install,post-upgrade   # also after a retried install; a no-op when already seeded
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 10          # the databases may still be starting
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata: { labels: { app.kubernetes.io/name: seed, app.kubernetes.io/part-of: skyfare } }
+    spec:
+      restartPolicy: OnFailure
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: seed
+          image: {{ include "skyfare.image" (dict "root" . "name" "seed") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["--scale", "{{ .Values.seed.scale }}"]
+          env:
+            {{- include "skyfare.commonEnv" . | nindent 12 }}
+            {{- include "skyfare.dbEnv" . | nindent 12 }}
+            - name: IDENTITY_DB_URL
+              value: postgres://app:$(CORE_PW)@{{ .Release.Name }}-core-rw:5432/identity
+          resources: { requests: { cpu: 500m, memory: 256Mi }, limits: { memory: 1Gi } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+{{- end }}

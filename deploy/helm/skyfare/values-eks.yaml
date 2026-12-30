@@ -1,0 +1,22 @@
+# Overrides for the on-demand EKS environment (see infra/terraform).
+image:
+  registry: ""            # set by scripts/eks-up.sh to the ECR repository URL
+  pullPolicy: Always
+services:
+  gateway:
+    env:
+      TRUSTED_PROXY_HOPS: "1"   # the ALB appends the real client IP to X-Forwarded-For
+ingress:
+  className: alb
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz
+postgres:
+  storageClass: gp3
+  catalog: { instances: 2, size: 10Gi, cpu: 500m, memory: 1Gi }
+  booking: { instances: 2, size: 10Gi, cpu: 500m, memory: 1Gi }   # primary + standby per shard (auto failover)
+  core:    { instances: 1, size: 5Gi, cpu: 250m, memory: 512Mi }
+seed:
+  enabled: true
+  scale: small            # ~4.7M bookings; eks-up.sh: SEED_SCALE=medium for more

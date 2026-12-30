@@ -1,0 +1,14 @@
+# Local 3-node cluster: 1 control plane + 2 workers (so anti-affinity and PDBs mean something).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: skyfare
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.36.1
+    extraPortMappings:
+      - containerPort: 30080   # gateway NodePort -> http://localhost:8088
+        hostPort: 8088
+  - role: worker
+    image: kindest/node:v1.36.1
+  - role: worker
+    image: kindest/node:v1.36.1

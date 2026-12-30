@@ -1,0 +1,173 @@
+
+=== Data volume
+ flights | days |  size   
+---------+------+---------
+   58800 |   60 | 1378 MB
+(1 row)
+
+ partitions 
+------------
+         20
+(1 row)
+
+      shard      | bookings | user_index_rows | inventory_rows | db_size 
+-----------------+----------+-----------------+----------------+---------
+ booking-shard-0 |  2342511 |         2340299 |          58808 | 1092 MB
+(1 row)
+
+      shard      | bookings | user_index_rows | inventory_rows | db_size 
+-----------------+----------+-----------------+----------------+---------
+ booking-shard-1 |  2336767 |         2338948 |          58792 | 1087 MB
+(1 row)
+
+ users  
+--------
+ 200000
+(1 row)
+
+
+=== 1. Flight search: composite B-tree (origin, destination, departure_date, departs_at, flight_id)
+Limit (actual time=0.030..0.031 rows=4.00 loops=1)
+  Buffers: shared hit=4
+  ->  Index Only Scan using flights_2027_01_origin_destination_departure_date_departs_a_idx on flights_2027_01 flights (actual time=0.029..0.030 rows=4.00 loops=1)
+        Heap Fetches: 4
+        Buffers: shared hit=4
+  Buffers: shared hit=313
+Planning Time: 0.487 ms
+Execution Time: 0.046 ms
+
+=== 1b. The same query with index scans disabled (what it would cost without the index)
+Limit (actual time=1.700..1.701 rows=4.00 loops=1)
+  Buffers: shared hit=578
+  ->  Sort (actual time=1.699..1.700 rows=4.00 loops=1)
+        Sort Key: flights.departs_at, flights.flight_id
+        Sort Method: quicksort  Memory: 25kB
+        Buffers: shared hit=578
+        ->  Seq Scan on flights_2027_01 flights (actual time=0.396..1.680 rows=4.00 loops=1)
+              Rows Removed by Filter: 30376
+              Buffers: shared hit=572
+  Buffers: shared hit=313
+
+=== 2. Partition pruning: a date range touches only its month(s)
+  Buffers: shared hit=10
+  ->  Index Only Scan using flights_2027_01_origin_destination_departure_date_departs_a_idx on flights_2027_01 flights (actual time=0.031..0.047 rows=14.00 loops=1)
+        Heap Fetches: 14
+        Buffers: shared hit=10
+  Buffers: shared hit=314 read=2
+Planning Time: 0.998 ms
+Execution Time: 0.080 ms
+
+=== 2b. No date predicate: every partition is scanned
+  Buffers: shared hit=1107
+  ->  Append (actual time=0.045..7.753 rows=60.00 loops=1)
+        Buffers: shared hit=1107
+        ->  Seq Scan on flights_2026_10 flights_1 (actual time=0.006..0.006 rows=0.00 loops=1)
+        ->  Seq Scan on flights_2026_11 flights_2 (actual time=0.002..0.003 rows=0.00 loops=1)
+        ->  Seq Scan on flights_2026_12 flights_3 (actual time=0.037..5.391 rows=16.00 loops=1)
+              Rows Removed by Filter: 15664
+              Buffers: shared hit=295
+        ->  Seq Scan on flights_2027_01 flights_4 (actual time=0.021..1.288 rows=31.00 loops=1)
+              Rows Removed by Filter: 30349
+              Buffers: shared hit=572
+        ->  Seq Scan on flights_2027_02 flights_5 (actual time=0.040..0.981 rows=13.00 loops=1)
+              Rows Removed by Filter: 12727
+              Buffers: shared hit=240
+
+=== 3. Pagination on the user index: OFFSET vs keyset
+most active user on shard 0: 56975
+
+=== 3a. OFFSET 40 (page 3) - reads and discards every earlier row
+Limit (actual time=0.052..0.054 rows=15.00 loops=1)
+  Buffers: shared hit=20
+  ->  Index Only Scan using user_bookings_recent on user_bookings (actual time=0.035..0.052 rows=55.00 loops=1)
+        Heap Fetches: 22
+        Buffers: shared hit=20
+  Buffers: shared hit=140
+Planning Time: 0.203 ms
+Execution Time: 0.066 ms
+
+=== 3b. Keyset: seek straight to the cursor
+Limit (actual time=0.027..0.030 rows=15.00 loops=1)
+  Buffers: shared hit=7
+  ->  Index Only Scan using user_bookings_recent on user_bookings (actual time=0.027..0.029 rows=15.00 loops=1)
+        Heap Fetches: 0
+        Buffers: shared hit=7
+  Buffers: shared hit=139
+Planning Time: 0.213 ms
+Execution Time: 0.049 ms
+
+=== 3c. Deep OFFSET on the whole bookings table (page 5000) vs keyset
+Limit (actual time=12.975..12.977 rows=20.00 loops=1)
+  Buffers: shared hit=4 read=273
+  ->  Index Only Scan using bookings_pkey on bookings (actual time=0.020..11.003 rows=100020.00 loops=1)
+        Heap Fetches: 0
+        Buffers: shared hit=4 read=273
+  Buffers: shared hit=173
+Planning Time: 0.265 ms
+Execution Time: 12.989 ms
+Limit (actual time=0.027..0.028 rows=20.00 loops=1)
+  Buffers: shared hit=4
+  ->  Index Only Scan using bookings_pkey on bookings (actual time=0.026..0.027 rows=20.00 loops=1)
+        Heap Fetches: 0
+        Buffers: shared hit=4
+  Buffers: shared hit=176
+Planning Time: 0.289 ms
+Execution Time: 0.047 ms
+
+=== 4. BRIN vs B-tree on bookings.created_at (append-only, time-ordered)
+         index         | size  
+-----------------------+-------
+ bookings_pkey         | 50 MB
+ lab_created_btree     | 19 MB
+ bookings_created_brin | 32 kB
+(3 rows)
+
+ correlation 
+-------------
+  0.51680523
+(1 row)
+
+(BRIN works when correlation is near 1: rows were written in time order. The seed writes bookings
+ in flight order, not creation order, so correlation is low here; live traffic appends in time order.)
+
+=== 5. Hash partitioning (users): a lookup by user_id touches 1 of 8 partitions
+Index Scan using users_p0_pkey on users_p0 users (actual time=0.023..0.023 rows=1.00 loops=1)
+  Buffers: shared hit=6
+  Buffers: shared hit=149
+Planning Time: 0.272 ms
+Execution Time: 0.041 ms
+
+=== 5b. Login path: email -> user_emails (PK) -> users (one partition)
+  Buffers: shared hit=7
+  ->  Index Scan using user_emails_pkey on user_emails e (actual time=0.026..0.027 rows=1.00 loops=1)
+        Buffers: shared hit=4
+  ->  Append (actual time=0.025..0.026 rows=1.00 loops=1)
+        Buffers: shared hit=3
+        ->  Index Only Scan using users_p0_pkey on users_p0 u_1 (actual time=0.024..0.024 rows=1.00 loops=1)
+              Heap Fetches: 0
+              Buffers: shared hit=3
+        ->  Index Only Scan using users_p1_pkey on users_p1 u_2 (never executed)
+              Heap Fetches: 0
+        ->  Index Only Scan using users_p2_pkey on users_p2 u_3 (never executed)
+              Heap Fetches: 0
+        ->  Index Only Scan using users_p3_pkey on users_p3 u_4 (never executed)
+              Heap Fetches: 0
+
+=== 6. Partial index: active holds only
+ partial_index | full_pk | holds | active 
+---------------+---------+-------+--------
+ 16 kB         | 48 kB   |   875 |     48
+(1 row)
+
+
+=== 7. Shard balance (virtual shards hashed with SplitMix64)
+      shard      | vshards | inventory_rows | min | max 
+-----------------+---------+----------------+-----+-----
+ booking-shard-0 |     128 |          58808 |   0 | 127
+(1 row)
+
+      shard      | vshards | inventory_rows | min | max 
+-----------------+---------+----------------+-----+-----
+ booking-shard-1 |     128 |          58792 | 128 | 255
+(1 row)
+

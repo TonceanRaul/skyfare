@@ -1,0 +1,3 @@
+# LF everywhere, also on Windows: sqlx checksums the SQL migrations byte for byte, and shell scripts break with CRLF.
+* text=auto eol=lf
+*.tgz binary

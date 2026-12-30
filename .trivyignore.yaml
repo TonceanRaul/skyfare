@@ -1,0 +1,14 @@
+# Accepted findings, each with a reason. Everything else at HIGH/CRITICAL fails the build.
+misconfigurations:
+  - id: AWS-0132
+    statement: State bucket uses SSE-S3 (AES-256). A customer-managed key costs $1/month and adds nothing for a single-owner account.
+  - id: AWS-0031
+    statement: Images are tagged by git sha; tags stay mutable so eks-up.sh can be re-run for the same commit.
+  - id: AWS-0039
+    statement: EKS already envelope-encrypts secrets with an AWS-owned key; a customer-managed key outlives an on-demand cluster.
+  - id: AWS-0040
+    statement: Public API endpoint so a laptop and GitHub runners can deploy without a VPN. Access still requires IAM.
+  - id: AWS-0041
+    statement: Same as AWS-0040. Narrow it with -var 'public_access_cidrs=["x.x.x.x/32"]' when deploying only from one place.
+  - id: AWS-0104
+    statement: Nodes need outbound internet (image registries, AWS APIs) through the NAT gateway.

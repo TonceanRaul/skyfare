@@ -1,0 +1,101 @@
+# Default values: sized for a laptop (kind). See values-eks.yaml for AWS.
+image:
+  registry: ""            # e.g. 123456789012.dkr.ecr.eu-central-1.amazonaws.com/skyfare  ("" = local images loaded into kind)
+  tag: dev
+  pullPolicy: IfNotPresent
+
+secrets:
+  # Name of an existing Secret with JWT_SECRET and INTERNAL_TOKEN. Empty = the chart creates one
+  # with random values on first install (and keeps them on upgrades).
+  existingSecret: ""
+
+shards: 2                 # physical booking databases (booking-0 .. booking-N-1)
+shardMap: ""              # empty = contiguous ranges; see crates/common/src/shard.rs
+
+services:
+  gateway:
+    port: 8080
+    replicas: 2
+    autoscaling: { enabled: true, min: 2, max: 10, cpu: 70 }
+    resources: { requests: { cpu: 50m, memory: 32Mi }, limits: { memory: 128Mi } }
+    env:
+      RATE_LIMIT_PER_MIN: "600"
+  identity:
+    port: 8081
+    replicas: 2
+    autoscaling: { enabled: true, min: 2, max: 6, cpu: 70 }
+    resources: { requests: { cpu: 100m, memory: 64Mi }, limits: { memory: 256Mi } }  # Argon2 needs ~20 MiB per login
+  search:
+    port: 8082
+    replicas: 2
+    autoscaling: { enabled: true, min: 2, max: 10, cpu: 70 }
+    resources: { requests: { cpu: 50m, memory: 32Mi }, limits: { memory: 128Mi } }
+  booking:
+    port: 8083
+    replicas: 2
+    autoscaling: { enabled: true, min: 2, max: 8, cpu: 70 }
+    resources: { requests: { cpu: 50m, memory: 32Mi }, limits: { memory: 128Mi } }
+  payment:
+    port: 8084
+    replicas: 1
+    autoscaling: { enabled: false }
+    resources: { requests: { cpu: 25m, memory: 32Mi }, limits: { memory: 64Mi } }
+    env:
+      DECLINE_RATE: "0.02"
+  worker:
+    port: 8085
+    replicas: 1
+    autoscaling: { enabled: true, min: 1, max: 4, cpu: 70 }
+    resources: { requests: { cpu: 25m, memory: 32Mi }, limits: { memory: 128Mi } }
+
+ingress:
+  enabled: true
+  className: nginx        # "alb" on EKS (AWS Load Balancer Controller)
+  host: ""                # empty = any host
+  annotations: {}
+
+postgres:
+  # CloudNativePG clusters. The operator must be installed first (scripts/kind-up.sh / Terraform do it).
+  image: ghcr.io/cloudnative-pg/postgresql:18
+  storageClass: ""        # "" = cluster default (kind: standard, EKS: gp3)
+  catalog: { instances: 2, size: 5Gi, cpu: 250m, memory: 512Mi }   # primary + streaming replica
+  booking: { instances: 1, size: 5Gi, cpu: 250m, memory: 512Mi }   # per shard; 2 = add a replica + failover
+  core:    { instances: 1, size: 2Gi, cpu: 100m, memory: 256Mi }   # identity + payments databases
+  backup:
+    enabled: false        # true on EKS: WAL archiving + base backups to S3 (barman)
+    s3Bucket: ""
+    region: ""
+
+valkey:
+  image: valkey/valkey:8-alpine
+  maxmemory: 128mb
+
+nats:
+  enabled: true
+  config:
+    jetstream:
+      enabled: true
+      fileStore:
+        pvc: { size: 2Gi }
+  natsBox: { enabled: false }
+  # The upstream defaults run as root; same hardening as our own services.
+  podTemplate:
+    merge:
+      spec:
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          runAsGroup: 1000
+          fsGroup: 1000            # makes the JetStream volume writable
+          seccompProfile: { type: RuntimeDefault }
+  container:
+    merge: &hardened
+      securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+  reloader:
+    merge: *hardened
+
+seed:
+  enabled: false          # run the data generator as a post-install Job
+  scale: small
+
+networkPolicies: true

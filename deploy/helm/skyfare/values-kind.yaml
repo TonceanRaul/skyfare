@@ -1,0 +1,20 @@
+# Local kind cluster: expose the gateway on a NodePort (mapped to localhost:8088), small data.
+services:
+  gateway:
+    port: 8080
+    replicas: 2
+    serviceType: NodePort
+    nodePort: 30080
+    autoscaling: { enabled: true, min: 2, max: 6, cpu: 70 }
+    resources: { requests: { cpu: 50m, memory: 32Mi }, limits: { memory: 128Mi } }
+    env:
+      RATE_LIMIT_PER_MIN: "0"
+ingress:
+  enabled: false
+postgres:
+  catalog: { instances: 2, size: 2Gi, cpu: 100m, memory: 384Mi }
+  booking: { instances: 1, size: 2Gi, cpu: 100m, memory: 384Mi }
+  core:    { instances: 1, size: 1Gi, cpu: 100m, memory: 256Mi }
+seed:
+  enabled: true
+  scale: tiny

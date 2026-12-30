@@ -1,0 +1,12 @@
+/target/
+.env
+*.tfstate
+*.tfstate.*
+**/.terraform/
+*.tfplan
+.terraform.lock.hcl.bak
+loadtest/results/
+deploy/compose/data/
+kubeconfig*
+*.tfplan
+backend.hcl

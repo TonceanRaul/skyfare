@@ -1,0 +1,49 @@
+{{- $p := .Values.postgres }}
+{{- $clusters := list (dict "name" "catalog" "spec" $p.catalog) (dict "name" "core" "spec" $p.core) }}
+{{- range $i := until (int .Values.shards) }}
+{{- $clusters = append $clusters (dict "name" (printf "booking-%d" $i) "spec" $p.booking) }}
+{{- end }}
+{{- range $clusters }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ $.Release.Name }}-{{ .name }}
+  labels: {{- include "skyfare.labels" $ | nindent 4 }}
+spec:
+  instances: {{ .spec.instances }}
+  imageName: {{ $p.image }}
+  primaryUpdateStrategy: unsupervised
+  # Spread primary and replicas over different nodes (and zones on EKS).
+  affinity: { enablePodAntiAffinity: true, topologyKey: kubernetes.io/hostname, podAntiAffinityType: preferred }
+  postgresql:
+    parameters:
+      shared_buffers: {{ if eq .name "core" }}64MB{{ else }}128MB{{ end }}
+      max_connections: "200"
+      random_page_cost: "1.1"
+      hot_standby_feedback: "on"
+      pg_stat_statements.track: all
+    shared_preload_libraries: [pg_stat_statements]
+  bootstrap:
+    initdb: { database: app, owner: app }
+  storage:
+    size: {{ .spec.size }}
+    {{- if $p.storageClass }}
+    storageClass: {{ $p.storageClass }}
+    {{- end }}
+  resources:
+    requests: { cpu: {{ .spec.cpu }}, memory: {{ .spec.memory }} }
+    limits: { memory: {{ .spec.memory }} }
+{{- end }}
+{{- range $db := list "identity" "payments" }}
+---
+# One database per service on the shared "core" server.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: {{ $.Release.Name }}-core-{{ $db }}
+spec:
+  name: {{ $db }}
+  owner: app
+  cluster: { name: {{ $.Release.Name }}-core }
+{{- end }}
