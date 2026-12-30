@@ -13,7 +13,7 @@ $TF plan -input=false -out=dev.tfplan
 [ "${1:-up}" = plan ] && exit 0
 
 if [ "${ASSUME_YES:-0}" != 1 ]; then
-  read -r -p "This creates billable AWS resources (roughly \$0.30/hour, see docs/cost.md). Type 'yes': " a
+  read -r -p "This creates billable AWS resources (roughly \$0.51/hour, see docs/cost.md). Type 'yes': " a
   [ "$a" = yes ] || exit 1
 fi
 $TF apply -input=false dev.tfplan

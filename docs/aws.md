@@ -1,21 +1,24 @@
 # AWS
 
-An on-demand environment: create it, use it, destroy it. It runs on EKS with spot nodes, and PostgreSQL runs inside the
+An on-demand environment: create it, use it, destroy it. It runs on EKS, and PostgreSQL runs inside the
 cluster (CloudNativePG) instead of on RDS to save money.
 
 ## Cost
 
-About **$0.25 per hour**, so roughly $2 for an 8-hour day or **$180 for a forgotten month**. Prices are for Stockholm
+About **$0.51 per hour**, so roughly $4 for an 8-hour day or **$370 for a forgotten month**. Prices are for Stockholm
 (`eu-north-1`), checked on 2026-12-30, before tax and data transfer.
 
 | Item | Per hour |
 |---|---|
 | EKS control plane | $0.100 |
-| 3 spot nodes, 2 vCPU / 8 GB (price varies) | $0.04 to $0.06 |
+| 3 on-demand `m7i-flex.large` nodes, 2 vCPU / 8 GB | $0.305 |
 | NAT gateway | $0.046 |
 | Load balancer | $0.024 + usage |
 | 3 public IPv4 addresses | $0.015 |
 | About 160 GB of gp3 disk | $0.018 |
+
+Spot nodes would cut the total to about $0.25. They are the module default, but the account used here forbids them, so
+[dev.auto.tfvars](../infra/terraform/envs/dev/dev.auto.tfvars) selects on-demand. Delete that file if your account allows spot.
 
 Stay on a Kubernetes version in standard support: extended support raises the control plane to $0.60 per hour.
 
@@ -24,6 +27,11 @@ Stay on a Kubernetes version in standard support: extended support raises the co
 You need `aws` (signed in), `terraform`, `kubectl`, `helm` and `docker`.
 
 ```bash
+# Terraform 1.10 can't read an `aws login` session for its S3 state. A helper profile fixes that:
+aws configure set region eu-north-1 --profile skyfare-tf
+aws configure set credential_process "aws configure export-credentials --profile YOUR_PROFILE --format process" --profile skyfare-tf
+export AWS_PROFILE=skyfare-tf
+
 # once: the bucket for Terraform state
 terraform -chdir=infra/terraform/bootstrap init
 terraform -chdir=infra/terraform/bootstrap apply

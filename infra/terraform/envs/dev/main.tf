@@ -54,6 +54,12 @@ resource "aws_budgets_budget" "monthly" {
   limit_unit   = "USD"
   time_unit    = "MONTHLY"
 
+  # Count usage before free credits. Otherwise the alert stays silent while credits are being burned.
+  cost_types {
+    include_credit = false
+    include_refund = false
+  }
+
   # Account-wide on purpose: a tag filter silently matches nothing until the tag is activated for billing.
 
   notification {
