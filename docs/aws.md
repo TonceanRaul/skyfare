@@ -61,6 +61,21 @@ scripts/eks-down.sh                          # destroys everything except the st
 Always use `eks-down.sh`, not a bare `terraform destroy`. The load balancer and disks are created from inside the cluster,
 so Terraform doesn't know about them and they would keep costing money.
 
+## Custom domain with HTTPS (Cloudflare)
+
+The load balancer only speaks HTTP. Cloudflare's free plan adds HTTPS in front of it.
+
+1. Add the domain to Cloudflare and switch its nameservers to the two Cloudflare gives you.
+2. Deploy with `SITE_DOMAIN=www.example.com scripts/eks-up.sh`. It prints the load balancer address.
+3. In Cloudflare, add CNAME records `www` and `@` with that address as the target, both **Proxied**.
+4. Under SSL/TLS, set the mode to **Flexible**. Under Edge Certificates, turn on **Always Use HTTPS**.
+
+With `SITE_DOMAIN` set, only Cloudflare can reach the load balancer, and rate limiting uses the visitor IP that Cloudflare
+reports. Every new environment gets a new load balancer address, so repeat step 3 each time.
+
+Traffic between Cloudflare and AWS is still unencrypted HTTP. That is acceptable for demo data only. A real site needs a
+certificate on the load balancer too; AWS Certificate Manager is blocked by policy in the account used here.
+
 ## From GitHub Actions
 
 No AWS keys are stored. GitHub proves its identity with a short-lived token (OIDC).
